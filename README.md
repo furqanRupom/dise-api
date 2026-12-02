@@ -57,7 +57,7 @@ it handles the entire rental lifecycle: driver's license verification, multi-bra
 
 ## getting started
 
-**prerequisites:** python 3.12+ and docker with docker compose.
+**prerequisites:** [uv](https://docs.astral.sh/uv/), python 3.14+, and docker with docker compose.
 
 ### 1. environment setup
 
@@ -66,10 +66,8 @@ it handles the entire rental lifecycle: driver's license verification, multi-bra
 git clone https://github.com/furqanrupom/dise-api.git
 cd dise-api
 
-# virtual environment & dependencies
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+# install dependencies with uv (creates .venv automatically)
+uv sync
 
 # copy environment file and configure secrets
 cp .env.example .env
@@ -88,8 +86,8 @@ docker compose exec postgres psql -U diseuser -d disedb -c "create extension if 
 ### 3. migrations & seed data
 
 ```bash
-alembic upgrade head
-python scripts/seed_data.py
+uv run alembic upgrade head
+uv run python scripts/seed_data.py
 ```
 
 #### demo credentials
@@ -107,10 +105,10 @@ the seed script creates demo accounts for every role (all sharing the password `
 
 ```bash
 # terminal 1: api server (http://127.0.0.1:8000)
-fastapi dev app/main.py
+uv run fastapi dev app/main.py
 
 # terminal 2: celery worker & beat
-celery -A app.core.celery.celery_app worker --beat --loglevel=info
+uv run celery -A app.core.celery.celery_app worker --beat --loglevel=info
 ```
 
 ---
