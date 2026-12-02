@@ -31,6 +31,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Dise API",
+    description="RESTful backend API for the Dise platform-owned car rental fleet service.",
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
