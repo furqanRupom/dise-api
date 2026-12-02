@@ -92,6 +92,17 @@ alembic upgrade head
 python scripts/seed_data.py
 ```
 
+#### demo credentials
+
+the seed script creates demo accounts for every role (all sharing the password `Password123!`):
+
+| role          | email                  | password       |
+| :------------ | :--------------------- | :------------- |
+| `admin`       | `admin@example.com`    | `Password123!` |
+| `support`     | `support@example.com`  | `Password123!` |
+| `fleet_staff` | `fleet@example.com`    | `Password123!` |
+| `customer`    | `customer1@example.com` (up to `customer15@example.com`) | `Password123!` |
+
 ### 4. run the application
 
 ```bash

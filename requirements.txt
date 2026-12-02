@@ -1,56 +1,99 @@
-# Core
-fastapi[standard]>=0.140.0
-uvicorn[standard]>=0.34.0
-pydantic>=2.9.0
-pydantic-settings>=2.5.0
-
-# Database
-sqlalchemy>=2.0.36
-alembic>=1.14.0
-psycopg2-binary>=2.9.9          # for PostgreSQL (sync)
-# asyncpg>=0.30.0               # uncomment if you switch to async SQLAlchemy
-
-# Authentication
-python-jose[cryptography]>=3.3.0
-passlib[bcrypt]>=1.7.4
-bcrypt>=4.0.1,<5.0.0            # pin to avoid passlib compatibility issues
-python-multipart>=0.0.12        # required for form data (login)
-PyJWT>=2.13.0
-joserfc>=1.7.4
-Authlib>=1.7.2
-argon2-cffi>=25.1.0
-pwdlib>=0.3.0
-
-# Redis & Task Queue
-redis>=5.0.0                    # modern redis-py includes native asyncio support
-celery>=5.4.0                   # background task worker
-
-# Media & File Processing
-cloudinary>=1.41.0              # Cloudinary SDK for cloud image/video management
-Pillow>=10.4.0                  # Python Imaging Library (PIL) for image handling
-
-# Email
-aiosmtplib>=5.1.2
-fastapi-mail>=1.6.5
-
-# Error tracking
-sentry-sdk>=2.66.1
-
-# Utilities
-python-dotenv>=1.0.1
-email-validator>=2.2.0          # if you validate emails
-
-# Testing / fixtures
-Faker>=40.36.0
-
-# Development (optional – you can move these to requirements-dev.txt later)
-# pytest>=8.3.0
-# pytest-asyncio>=0.24.0
-# httpx>=0.28.0
-opencv-python
-pytesseract
-zxing-cpp
-alembic-postgresql-enum
-
-# Payment
-Stripe
+agent-detector==2.0.0
+aioredis==2.0.1
+aiosmtplib==5.1.2
+alembic==1.19.1
+alembic-postgresql-enum==1.10.0
+amqp==5.3.1
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.15.0
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.1.0
+async-timeout==5.0.1
+Authlib==1.8.0
+bcrypt==4.3.0
+billiard==4.2.4
+blinker==1.9.0
+celery==5.6.3
+certifi==2026.7.22
+cffi==2.1.1
+charset-normalizer==3.5.2
+click==8.5.0
+click-didyoumean==0.3.1
+click-plugins==1.1.1.2
+click-repl==0.3.0
+cloudinary==1.46.2
+cryptography==50.0.1
+detect-installer==0.2.1
+dnspython==2.8.0
+ecdsa==0.19.2
+email-validator==2.3.0
+Faker==40.38.0
+fastapi==0.141.1
+fastapi-cli==0.0.32
+fastapi-cloud-cli==0.25.0
+fastapi-mail==1.6.8
+fastar==0.12.0
+greenlet==3.5.5
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.8.0
+httpx==0.28.1
+idna==3.19
+Jinja2==3.1.6
+joserfc==1.7.5
+kombu==5.6.2
+Mako==1.4.1
+markdown-it-py==4.2.0
+MarkupSafe==3.0.3
+mdurl==0.1.2
+numpy==2.5.3
+opencv-python==5.0.0.93
+packaging==26.3
+passlib==1.7.4
+pillow==12.3.0
+prompt_toolkit==3.0.53
+psycopg==3.3.9
+psycopg-binary==3.3.9
+psycopg2-binary==2.9.12
+pwdlib==0.3.1
+pyasn1==0.6.4
+pycparser==3.0
+pydantic==2.13.5
+pydantic-extra-types==2.11.1
+pydantic-settings==2.15.0
+pydantic_core==2.46.5
+Pygments==2.21.0
+PyJWT==2.13.0
+pytesseract==0.3.13
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.3
+python-jose==3.5.0
+python-multipart==0.0.32
+PyYAML==6.0.3
+redis==6.4.0
+regex==2026.9.3
+requests==2.34.2
+rich==15.0.0
+rich-toolkit==0.20.4
+rignore==0.8.1
+rsa==4.9.1
+sentry-sdk==2.68.1
+shellingham==1.5.4
+six==1.17.0
+SQLAlchemy==2.0.52
+starlette==1.6.0
+stripe==16.0.0
+typer==0.27.2
+typing-inspection==0.4.4
+typing_extensions==4.16.0
+tzdata==2026.3
+tzlocal==5.4.4
+urllib3==2.7.0
+uvicorn==0.52.4
+uvloop==0.22.1
+vine==5.1.0
+watchfiles==1.2.0
+wcwidth==0.8.3
+websockets==17.1
+zxing-cpp==3.1.1

@@ -11,7 +11,7 @@ Make sure migrations have already been applied:
 import random
 import sys
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -45,7 +45,8 @@ from app.models.enums import (
 from app.models.location import Location
 from app.models.maintenance import MaintenanceBlock
 from app.models.notifications import Notification
-from app.models.payments import Payment
+from app.models.payments import Payment, ProcessedWebhookEvent
+from app.models.refund_policy import RefundPolicyTier
 from app.models.reviews import Review
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleCategory, VehicleImage
@@ -83,8 +84,12 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def at_utc(day: date, hour: int = 10, minute: int = 0) -> datetime:
+    return datetime.combine(day, time(hour=hour, minute=minute), tzinfo=timezone.utc)
+
+
 def seed_users(session) -> dict[str, list[User]]:
-    users = {
+    users: dict[str, list[User]] = {
         "admin": [],
         "support": [],
         "fleet_staff": [],
@@ -112,11 +117,13 @@ def seed_users(session) -> dict[str, list[User]]:
     password_hash = hash_password(SEED_PASSWORD)
 
     for name, email, role in fixed_users:
+        user_id = uuid.uuid4()
         user = User(
-            id=uuid.uuid4(),
+            id=user_id,
             name=name,
             email=email,
             password=password_hash,
+            avatar_url=f"https://picsum.photos/seed/{user_id}/200/200",
             role=role,
             date_of_birth=fake.date_of_birth(
                 minimum_age=25,
@@ -136,35 +143,43 @@ def seed_users(session) -> dict[str, list[User]]:
                 LicenseStatus.approved,
                 LicenseStatus.approved,
                 LicenseStatus.pending,
+                LicenseStatus.rejected,
                 LicenseStatus.unsubmitted,
             ]
         )
+        is_verified = random.choice([True, True, True, False])
+        user_id = uuid.uuid4()
+        has_license_submission = license_status != LicenseStatus.unsubmitted
 
         user = User(
-            id=uuid.uuid4(),
+            id=user_id,
             name=fake.name(),
             email=f"customer{index + 1}@example.com",
             password=password_hash,
+            avatar_url=(
+                f"https://picsum.photos/seed/{user_id}/200/200"
+                if index % 2 == 0
+                else None
+            ),
             role=UserRole.customer,
             date_of_birth=fake.date_of_birth(
                 minimum_age=20,
                 maximum_age=65,
             ),
             is_active=True,
-            is_verified=random.choice(
-                [
-                    True,
-                    True,
-                    True,
-                    False,
-                ]
-            ),
+            is_verified=is_verified,
             license_number=(
-                fake.bothify("DL########")
-                if license_status != LicenseStatus.unsubmitted
+                fake.bothify("DL########") if has_license_submission else None
+            ),
+            license_document_url=(
+                f"https://picsum.photos/seed/dl-{user_id}/800/500"
+                if has_license_submission
                 else None
             ),
             license_status=license_status,
+            stripe_customer_id=(
+                f"cus_seed_{user_id.hex[:14]}" if is_verified else None
+            ),
         )
 
         session.add(user)
@@ -211,31 +226,37 @@ def seed_categories(session) -> list[VehicleCategory]:
             id=uuid.uuid4(),
             name="Economy",
             description="Affordable compact cars for city travel.",
+            is_active=True,
         ),
         VehicleCategory(
             id=uuid.uuid4(),
             name="Sedan",
             description="Comfortable cars for business and family trips.",
+            is_active=True,
         ),
         VehicleCategory(
             id=uuid.uuid4(),
             name="SUV",
             description="Spacious vehicles for longer trips.",
+            is_active=True,
         ),
         VehicleCategory(
             id=uuid.uuid4(),
             name="Luxury",
             description="Premium vehicles for a comfortable experience.",
+            is_active=True,
         ),
         VehicleCategory(
             id=uuid.uuid4(),
             name="Van / Minivan",
             description="Large vehicles suitable for groups and families.",
+            is_active=True,
         ),
         VehicleCategory(
             id=uuid.uuid4(),
             name="Pickup Truck",
             description="Utility vehicles for cargo and heavy loads.",
+            is_active=True,
         ),
     ]
 
@@ -281,8 +302,12 @@ def seed_vehicles(
         9000,
     ]
 
-    for _ in range(20):
+    for index in range(20):
         make, model = random.choice(car_models)
+        # Keep the last vehicle retired (no future/active bookings will be assigned to it).
+        status = (
+            VehicleStatus.retired if index == 19 else VehicleStatus.available
+        )
 
         vehicle = Vehicle(
             id=uuid.uuid4(),
@@ -315,7 +340,7 @@ def seed_vehicles(
                     True,
                 ]
             ),
-            status=VehicleStatus.available,
+            status=status,
             odometer_km=random.randint(
                 1000,
                 80000,
@@ -345,7 +370,36 @@ def seed_vehicles(
     return vehicles
 
 
+def seed_refund_policy_tiers(session) -> list[RefundPolicyTier]:
+    tiers = [
+        RefundPolicyTier(
+            id=uuid.uuid4(),
+            hours_before_pickup=72,
+            refund_percentage=money("100"),
+            is_active=True,
+        ),
+        RefundPolicyTier(
+            id=uuid.uuid4(),
+            hours_before_pickup=24,
+            refund_percentage=money("50"),
+            is_active=True,
+        ),
+        RefundPolicyTier(
+            id=uuid.uuid4(),
+            hours_before_pickup=0,
+            refund_percentage=money("0"),
+            is_active=True,
+        ),
+    ]
+
+    session.add_all(tiers)
+    session.flush()
+
+    return tiers
+
+
 def seed_coupons(session) -> list[Coupon]:
+    now = now_utc()
     coupons = [
         Coupon(
             id=uuid.uuid4(),
@@ -354,8 +408,8 @@ def seed_coupons(session) -> list[Coupon]:
             discount_value=money("10"),
             max_usage=100,
             usage_count=0,
-            valid_from=now_utc() - timedelta(days=30),
-            valid_to=now_utc() + timedelta(days=90),
+            valid_from=now - timedelta(days=30),
+            valid_to=now + timedelta(days=90),
             is_active=True,
         ),
         Coupon(
@@ -365,8 +419,8 @@ def seed_coupons(session) -> list[Coupon]:
             discount_value=money("500"),
             max_usage=100,
             usage_count=0,
-            valid_from=now_utc() - timedelta(days=30),
-            valid_to=now_utc() + timedelta(days=90),
+            valid_from=now - timedelta(days=30),
+            valid_to=now + timedelta(days=90),
             is_active=True,
         ),
         Coupon(
@@ -376,9 +430,20 @@ def seed_coupons(session) -> list[Coupon]:
             discount_value=money("15"),
             max_usage=100,
             usage_count=0,
-            valid_from=now_utc() - timedelta(days=30),
-            valid_to=now_utc() + timedelta(days=90),
+            valid_from=now - timedelta(days=30),
+            valid_to=now + timedelta(days=90),
             is_active=True,
+        ),
+        Coupon(
+            id=uuid.uuid4(),
+            code="EXPIRED20",
+            discount_type=DiscountType.percentage,
+            discount_value=money("20"),
+            max_usage=50,
+            usage_count=0,
+            valid_from=now - timedelta(days=120),
+            valid_to=now - timedelta(days=10),
+            is_active=False,
         ),
     ]
 
@@ -408,148 +473,92 @@ def calculate_discount(
     )
 
 
-def seed_bookings(
+def _record_status_history(
     session,
-    users: dict[str, list[User]],
-    vehicles: list[Vehicle],
-    locations: list[Location],
-    coupons: list[Coupon],
-) -> list[Booking]:
-    bookings = []
+    booking: Booking,
+    staff_id: uuid.UUID,
+) -> None:
+    """Create a realistic status transition chain for a booking."""
+    transitions: list[tuple[str | None, str, uuid.UUID, str]] = []
 
-    possible_statuses = [
-        BookingStatus.completed,
-        BookingStatus.completed,
-        BookingStatus.confirmed,
-        BookingStatus.active,
-        BookingStatus.cancelled,
-        BookingStatus.pending_payment,
-        BookingStatus.rejected,
-        BookingStatus.no_show,
-    ]
-
-    today = date.today()
-
-    for vehicle in vehicles:
-        number_of_bookings = random.randint(1, 3)
-
-        cursor = today - timedelta(days=random.randint(30, 60))
-
-        for _ in range(number_of_bookings):
-            duration = random.randint(1, 6)
-
-            start_date = cursor
-            end_date = start_date + timedelta(days=duration)
-
-            # Keep bookings non-overlapping.
-            cursor = end_date + timedelta(days=random.randint(2, 7))
-
-            customer = random.choice(users["customer"])
-
-            status = random.choice(possible_statuses)
-
-            base_price = (vehicle.daily_rate * Decimal(duration)).quantize(
-                Decimal("0.01")
+    if booking.status == BookingStatus.pending_payment:
+        transitions.append(
+            (None, BookingStatus.pending_payment.value, booking.created_by, "Booking created")
+        )
+    elif booking.status == BookingStatus.pending_approval:
+        transitions.append(
+            (None, BookingStatus.pending_approval.value, booking.created_by, "Booking created; awaiting host/staff approval")
+        )
+    elif booking.status == BookingStatus.confirmed:
+        first = (
+            BookingStatus.pending_approval.value
+            if booking.vehicle.requires_approval
+            else BookingStatus.pending_payment.value
+        )
+        transitions.append((None, first, booking.created_by, "Booking created"))
+        transitions.append(
+            (first, BookingStatus.confirmed.value, staff_id, "Payment and verification confirmed")
+        )
+    elif booking.status == BookingStatus.active:
+        transitions.append(
+            (None, BookingStatus.pending_payment.value, booking.created_by, "Booking created")
+        )
+        transitions.append(
+            (BookingStatus.pending_payment.value, BookingStatus.confirmed.value, booking.created_by, "Payment succeeded")
+        )
+        transitions.append(
+            (BookingStatus.confirmed.value, BookingStatus.active.value, staff_id, "Vehicle checked in and handed over")
+        )
+    elif booking.status == BookingStatus.completed:
+        transitions.append(
+            (None, BookingStatus.pending_payment.value, booking.created_by, "Booking created")
+        )
+        transitions.append(
+            (BookingStatus.pending_payment.value, BookingStatus.confirmed.value, booking.created_by, "Payment succeeded")
+        )
+        transitions.append(
+            (BookingStatus.confirmed.value, BookingStatus.active.value, staff_id, "Vehicle checked in")
+        )
+        transitions.append(
+            (BookingStatus.active.value, BookingStatus.completed.value, staff_id, "Vehicle returned and checked out")
+        )
+    else:
+        transitions.append(
+            (None, BookingStatus.pending_payment.value, booking.created_by, "Booking created")
+        )
+        transitions.append(
+            (
+                BookingStatus.pending_payment.value,
+                booking.status.value,
+                staff_id if booking.status in (BookingStatus.rejected, BookingStatus.no_show) else booking.created_by,
+                f"Booking moved to {booking.status.value}",
             )
-
-            coupon = random.choice(coupons + [None, None, None])
-
-            discount_amount = calculate_discount(
-                base_price,
-                coupon,
-            )
-
-            total_price = max(
-                base_price - discount_amount,
-                Decimal("0.00"),
-            )
-
-            approval_deadline = None
-
-            if status == BookingStatus.pending_approval:
-                approval_deadline = now_utc() + timedelta(hours=24)
-
-            booking = Booking(
-                id=uuid.uuid4(),
-                customer_id=customer.id,
-                vehicle_id=vehicle.id,
-                pickup_location_id=random.choice(locations).id,
-                dropoff_location_id=random.choice(locations).id,
-                start_date=start_date,
-                end_date=end_date,
-                status=status,
-                base_price=base_price,
-                discount_amount=discount_amount,
-                total_price=total_price,
-                currency="BDT",
-                coupon_id=(coupon.id if coupon else None),
-                deposit_hold_amount=(vehicle.deposit_amount),
-                approval_deadline=approval_deadline,
-                created_by=customer.id,
-            )
-
-            session.add(booking)
-            bookings.append(booking)
-
-            if coupon:
-                session.add(
-                    CouponUsage(
-                        id=uuid.uuid4(),
-                        coupon_id=coupon.id,
-                        customer_id=customer.id,
-                        booking_id=booking.id,
-                    )
-                )
-
-                coupon.usage_count += 1
-
-    session.flush()
-
-    for booking in bookings:
-        initial_status = (
-            BookingStatus.pending_approval
-            if booking.approval_deadline
-            else BookingStatus.pending_payment
         )
 
+    for from_status, to_status, changed_by, reason in transitions:
         session.add(
             BookingStatusHistory(
                 id=uuid.uuid4(),
                 booking_id=booking.id,
-                from_status=None,
-                to_status=initial_status.value,
-                changed_by=booking.created_by,
-                reason="Booking created",
+                from_status=from_status,
+                to_status=to_status,
+                changed_by=changed_by,
+                reason=reason,
             )
         )
 
-        if booking.status != initial_status:
-            session.add(
-                BookingStatusHistory(
-                    id=uuid.uuid4(),
-                    booking_id=booking.id,
-                    from_status=initial_status.value,
-                    to_status=booking.status.value,
-                    changed_by=booking.created_by,
-                    reason=(f"Booking moved to {booking.status.value}"),
-                )
-            )
 
-    session.flush()
+def _seed_booking_payments(
+    session,
+    booking: Booking,
+) -> None:
+    """Create payments and corresponding ProcessedWebhookEvent rows for a booking."""
+    now = now_utc()
 
-    for booking in bookings:
-        if booking.status in (
-            BookingStatus.pending_payment,
-            BookingStatus.pending_approval,
-            BookingStatus.rejected,
-        ):
-            continue
+    if booking.status in (BookingStatus.pending_approval, BookingStatus.rejected):
+        return
 
-        if booking.status == BookingStatus.cancelled:
-            payment_status = PaymentStatus.failed
-        else:
-            payment_status = PaymentStatus.succeeded
-
+    if booking.status in (BookingStatus.pending_payment, BookingStatus.expired):
         session.add(
             Payment(
                 id=uuid.uuid4(),
@@ -557,31 +566,136 @@ def seed_bookings(
                 type=PaymentType.charge,
                 amount=booking.total_price,
                 currency=booking.currency,
-                status=payment_status,
-                stripe_payment_intent_id=(f"pi_{uuid.uuid4().hex}"),
-                idempotency_key=(f"seed_charge_{booking.id}"),
+                status=(
+                    PaymentStatus.pending
+                    if booking.status == BookingStatus.pending_payment
+                    else PaymentStatus.cancelled
+                ),
+                stripe_payment_intent_id=f"pi_{uuid.uuid4().hex}",
+                idempotency_key=f"seed_charge_{booking.id}",
+                note=(
+                    "Awaiting customer payment"
+                    if booking.status == BookingStatus.pending_payment
+                    else "Payment window expired"
+                ),
             )
         )
+        return
 
-        if booking.status in (
-            BookingStatus.confirmed,
-            BookingStatus.active,
-            BookingStatus.completed,
-        ):
+    if booking.status == BookingStatus.cancelled:
+        # Some cancelled bookings failed payment; others were paid then refunded.
+        was_paid_before_cancel = random.random() < 0.5
+        if not was_paid_before_cancel:
             session.add(
                 Payment(
                     id=uuid.uuid4(),
                     booking_id=booking.id,
-                    type=PaymentType.deposit_hold,
-                    amount=booking.deposit_hold_amount,
+                    type=PaymentType.charge,
+                    amount=booking.total_price,
                     currency=booking.currency,
-                    status=PaymentStatus.succeeded,
-                    stripe_payment_intent_id=(f"pi_{uuid.uuid4().hex}"),
-                    idempotency_key=(f"seed_deposit_{booking.id}"),
+                    status=PaymentStatus.failed,
+                    stripe_payment_intent_id=f"pi_{uuid.uuid4().hex}",
+                    idempotency_key=f"seed_charge_{booking.id}",
+                    failure_reason="card_declined",
                 )
             )
+            return
 
-        if booking.status == BookingStatus.completed:
+        charge_pi = f"pi_{uuid.uuid4().hex}"
+        session.add(
+            Payment(
+                id=uuid.uuid4(),
+                booking_id=booking.id,
+                type=PaymentType.charge,
+                amount=booking.total_price,
+                currency=booking.currency,
+                status=PaymentStatus.succeeded,
+                stripe_payment_intent_id=charge_pi,
+                idempotency_key=f"seed_charge_{booking.id}",
+            )
+        )
+        session.add(
+            ProcessedWebhookEvent(
+                event_id=f"evt_{uuid.uuid4().hex[:24]}",
+                event_type="payment_intent.succeeded",
+            )
+        )
+        refund_amount = (booking.total_price * Decimal("0.50")).quantize(Decimal("0.01"))
+        session.add(
+            Payment(
+                id=uuid.uuid4(),
+                booking_id=booking.id,
+                type=PaymentType.refund,
+                amount=refund_amount,
+                currency=booking.currency,
+                status=PaymentStatus.succeeded,
+                stripe_refund_id=f"re_{uuid.uuid4().hex}",
+                idempotency_key=f"seed_refund_{booking.id}",
+                note="50% refund applied per cancellation policy tier",
+            )
+        )
+        return
+
+    # confirmed, active, completed, no_show
+    charge_pi = f"pi_{uuid.uuid4().hex}"
+    session.add(
+        Payment(
+            id=uuid.uuid4(),
+            booking_id=booking.id,
+            type=PaymentType.charge,
+            amount=booking.total_price,
+            currency=booking.currency,
+            status=PaymentStatus.succeeded,
+            stripe_payment_intent_id=charge_pi,
+            idempotency_key=f"seed_charge_{booking.id}",
+        )
+    )
+    session.add(
+        ProcessedWebhookEvent(
+            event_id=f"evt_{uuid.uuid4().hex[:24]}",
+            event_type="payment_intent.succeeded",
+        )
+    )
+
+    if booking.status in (
+        BookingStatus.confirmed,
+        BookingStatus.active,
+        BookingStatus.completed,
+    ):
+        auth_at = booking.actual_pickup_at or now - timedelta(days=1)
+        session.add(
+            Payment(
+                id=uuid.uuid4(),
+                booking_id=booking.id,
+                type=PaymentType.deposit_hold,
+                amount=booking.deposit_hold_amount,
+                currency=booking.currency,
+                status=PaymentStatus.succeeded,
+                stripe_payment_intent_id=f"pi_{uuid.uuid4().hex}",
+                idempotency_key=f"seed_deposit_{booking.id}",
+                authorized_at=auth_at,
+                authorization_expires_at=auth_at + timedelta(days=7),
+            )
+        )
+
+    if booking.status == BookingStatus.completed:
+        # Capture a small portion of the deposit on ~15% of completed bookings; release the rest.
+        if random.random() < 0.15:
+            capture_amount = min(money("1500"), booking.deposit_hold_amount)
+            session.add(
+                Payment(
+                    id=uuid.uuid4(),
+                    booking_id=booking.id,
+                    type=PaymentType.deposit_capture,
+                    amount=capture_amount,
+                    currency=booking.currency,
+                    status=PaymentStatus.succeeded,
+                    stripe_payment_intent_id=f"pi_{uuid.uuid4().hex}",
+                    idempotency_key=f"seed_capture_{booking.id}",
+                    note="Captured for interior cleaning / minor scratch",
+                )
+            )
+        else:
             session.add(
                 Payment(
                     id=uuid.uuid4(),
@@ -590,10 +704,160 @@ def seed_bookings(
                     amount=booking.deposit_hold_amount,
                     currency=booking.currency,
                     status=PaymentStatus.succeeded,
-                    stripe_payment_intent_id=(f"pi_{uuid.uuid4().hex}"),
-                    idempotency_key=(f"seed_release_{booking.id}"),
+                    stripe_payment_intent_id=f"pi_{uuid.uuid4().hex}",
+                    idempotency_key=f"seed_release_{booking.id}",
                 )
             )
+
+
+def seed_bookings(
+    session,
+    users: dict[str, list[User]],
+    vehicles: list[Vehicle],
+    locations: list[Location],
+    coupons: list[Coupon],
+) -> list[Booking]:
+    bookings: list[Booking] = []
+    active_coupons = [c for c in coupons if c.is_active]
+    fleet_staff = users["fleet_staff"][0]
+    today = date.today()
+
+    past_statuses = [
+        BookingStatus.completed,
+        BookingStatus.completed,
+        BookingStatus.completed,
+        BookingStatus.cancelled,
+        BookingStatus.rejected,
+        BookingStatus.expired,
+        BookingStatus.no_show,
+    ]
+    future_statuses = [
+        BookingStatus.confirmed,
+        BookingStatus.confirmed,
+        BookingStatus.pending_payment,
+        BookingStatus.pending_approval,
+        BookingStatus.cancelled,
+    ]
+
+    for vehicle_idx, vehicle in enumerate(vehicles):
+        # Retired vehicles only get historical bookings.
+        if vehicle.status == VehicleStatus.retired:
+            slots = [
+                (today - timedelta(days=45), today - timedelta(days=41), BookingStatus.completed),
+                (today - timedelta(days=30), today - timedelta(days=27), BookingStatus.completed),
+            ]
+        else:
+            slots = []
+            # Ensure the first 2 vehicles have an active rental straddling today.
+            if vehicle_idx < 2:
+                past_start = today - timedelta(days=random.randint(20, 35))
+                past_end = past_start + timedelta(days=random.randint(2, 4))
+                slots.append((past_start, past_end, BookingStatus.completed))
+
+                active_start = today - timedelta(days=1)
+                active_end = today + timedelta(days=random.randint(2, 4))
+                slots.append((active_start, active_end, BookingStatus.active))
+                vehicle.status = VehicleStatus.rented
+            else:
+                cursor = today - timedelta(days=random.randint(35, 65))
+                number_of_bookings = random.randint(2, 3)
+
+                for _ in range(number_of_bookings):
+                    duration = random.randint(1, 5)
+                    start_date = cursor
+                    end_date = start_date + timedelta(days=duration)
+                    # Keep bookings non-overlapping.
+                    cursor = end_date + timedelta(days=random.randint(3, 8))
+
+                    if end_date <= today:
+                        status = random.choice(past_statuses)
+                    elif start_date <= today < end_date:
+                        status = BookingStatus.active
+                        vehicle.status = VehicleStatus.rented
+                    else:
+                        status = random.choice(future_statuses)
+
+                    slots.append((start_date, end_date, status))
+
+        for start_date, end_date, status in slots:
+            duration = (end_date - start_date).days
+            customer = random.choice(users["customer"])
+            base_price = (vehicle.daily_rate * Decimal(duration)).quantize(Decimal("0.01"))
+
+            eligible_coupons = [
+                c
+                for c in active_coupons
+                if c.max_usage is None or c.usage_count < c.max_usage
+            ]
+            coupon = (
+                random.choice(eligible_coupons + [None, None, None])
+                if eligible_coupons
+                else None
+            )
+            discount_amount = calculate_discount(base_price, coupon)
+            total_price = max(base_price - discount_amount, Decimal("0.00"))
+
+            approval_deadline = (
+                now_utc() + timedelta(hours=24)
+                if status == BookingStatus.pending_approval
+                else None
+            )
+
+            actual_pickup_at = None
+            actual_return_at = None
+            checked_in_by = None
+            checked_out_by = None
+
+            if status in (BookingStatus.active, BookingStatus.completed):
+                actual_pickup_at = at_utc(start_date, hour=10)
+                checked_in_by = fleet_staff.id
+            if status == BookingStatus.completed:
+                actual_return_at = at_utc(end_date, hour=11)
+                checked_out_by = fleet_staff.id
+
+            booking = Booking(
+                id=uuid.uuid4(),
+                customer_id=customer.id,
+                vehicle_id=vehicle.id,
+                pickup_location_id=vehicle.location_id,
+                dropoff_location_id=random.choice(locations).id,
+                start_date=start_date,
+                end_date=end_date,
+                status=status,
+                base_price=base_price,
+                discount_amount=discount_amount,
+                total_price=total_price,
+                currency="BDT",
+                coupon_id=coupon.id if coupon else None,
+                deposit_hold_amount=vehicle.deposit_amount,
+                approval_deadline=approval_deadline,
+                created_by=customer.id,
+                actual_pickup_at=actual_pickup_at,
+                actual_return_at=actual_return_at,
+                checked_in_by=checked_in_by,
+                checked_out_by=checked_out_by,
+            )
+
+            session.add(booking)
+            bookings.append(booking)
+
+            if coupon:
+                coupon.usage_count += 1
+
+    session.flush()
+
+    for booking in bookings:
+        if booking.coupon_id:
+            session.add(
+                CouponUsage(
+                    id=uuid.uuid4(),
+                    coupon_id=booking.coupon_id,
+                    customer_id=booking.customer_id,
+                    booking_id=booking.id,
+                )
+            )
+        _record_status_history(session, booking, fleet_staff.id)
+        _seed_booking_payments(session, booking)
 
     session.flush()
 
@@ -637,10 +901,7 @@ def seed_condition_reports(
         ):
             continue
 
-        check_in_odometer = random.randint(
-            10000,
-            80000,
-        )
+        check_in_odometer = max(1000, booking.vehicle.odometer_km - random.randint(200, 1500))
 
         check_in = ConditionReport(
             id=uuid.uuid4(),
@@ -648,7 +909,7 @@ def seed_condition_reports(
             type=ReportType.check_in,
             odometer_km=check_in_odometer,
             fuel_level_pct=random.choice([50, 75, 100]),
-            notes=("Vehicle inspected and handed over to customer."),
+            notes="Vehicle inspected and handed over to customer.",
             recorded_by=staff_id,
         )
 
@@ -659,7 +920,7 @@ def seed_condition_reports(
             ConditionReportImage(
                 id=uuid.uuid4(),
                 condition_report_id=check_in.id,
-                image_url=(f"https://picsum.photos/seed/{check_in.id}/800/600"),
+                image_url=f"https://picsum.photos/seed/{check_in.id}/800/600",
             )
         )
 
@@ -668,9 +929,9 @@ def seed_condition_reports(
                 id=uuid.uuid4(),
                 booking_id=booking.id,
                 type=ReportType.check_out,
-                odometer_km=(check_in_odometer + random.randint(50, 500)),
+                odometer_km=check_in_odometer + random.randint(50, 500),
                 fuel_level_pct=random.choice([25, 50, 75]),
-                notes=("Vehicle returned and inspected after rental."),
+                notes="Vehicle returned and inspected after rental.",
                 recorded_by=staff_id,
             )
 
@@ -681,7 +942,7 @@ def seed_condition_reports(
                 ConditionReportImage(
                     id=uuid.uuid4(),
                     condition_report_id=check_out.id,
-                    image_url=(f"https://picsum.photos/seed/{check_out.id}/800/600"),
+                    image_url=f"https://picsum.photos/seed/{check_out.id}/800/600",
                 )
             )
 
@@ -693,14 +954,34 @@ def seed_maintenance_blocks(
     vehicles: list[Vehicle],
     staff_id: uuid.UUID,
 ) -> None:
+    eligible_vehicles = [
+        v for v in vehicles if v.status != VehicleStatus.retired
+    ]
     selected_vehicles = random.sample(
-        vehicles,
-        k=max(1, len(vehicles) // 4),
+        eligible_vehicles,
+        k=max(1, len(eligible_vehicles) // 4),
     )
+
+    # Put one available vehicle into active maintenance today.
+    in_maint_candidates = [
+        v for v in eligible_vehicles if v.status == VehicleStatus.available
+    ]
+    if in_maint_candidates:
+        maint_vehicle = in_maint_candidates[0]
+        maint_vehicle.status = VehicleStatus.in_maintenance
+        session.add(
+            MaintenanceBlock(
+                id=uuid.uuid4(),
+                vehicle_id=maint_vehicle.id,
+                start_date=date.today() - timedelta(days=1),
+                end_date=date.today() + timedelta(days=3),
+                reason="Scheduled 30,000 km service",
+                created_by=staff_id,
+            )
+        )
 
     for vehicle in selected_vehicles:
         start_date = date.today() + timedelta(days=random.randint(60, 90))
-
         end_date = start_date + timedelta(days=random.randint(1, 4))
 
         maintenance = MaintenanceBlock(
@@ -727,7 +1008,6 @@ def seed_maintenance_blocks(
 
 def seed_notifications(
     session,
-    users: dict[str, list[User]],
     bookings: list[Booking],
 ) -> None:
     if not bookings:
@@ -735,11 +1015,18 @@ def seed_notifications(
 
     selected_bookings = random.sample(
         bookings,
-        k=min(10, len(bookings)),
+        k=min(12, len(bookings)),
     )
 
     for booking in selected_bookings:
-        is_sent = random.choice([True, True, True, False])
+        status = random.choice(
+            [
+                NotificationStatus.sent,
+                NotificationStatus.sent,
+                NotificationStatus.queued,
+                NotificationStatus.failed,
+            ]
+        )
 
         notification = Notification(
             id=uuid.uuid4(),
@@ -750,8 +1037,8 @@ def seed_notifications(
                 "booking_id": str(booking.id),
                 "status": booking.status.value,
             },
-            status=(NotificationStatus.sent if is_sent else NotificationStatus.queued),
-            sent_at=(now_utc() if is_sent else None),
+            status=status,
+            sent_at=(now_utc() if status == NotificationStatus.sent else None),
         )
 
         session.add(notification)
@@ -763,15 +1050,13 @@ def seed_audit_logs(
     session,
     users: dict[str, list[User]],
     vehicles: list[Vehicle],
+    bookings: list[Booking],
+    tiers: list[RefundPolicyTier],
 ) -> None:
     admin = users["admin"][0]
+    fleet_staff = users["fleet_staff"][0]
 
-    selected_vehicles = random.sample(
-        vehicles,
-        k=min(5, len(vehicles)),
-    )
-
-    for vehicle in selected_vehicles:
+    for vehicle in random.sample(vehicles, k=min(5, len(vehicles))):
         session.add(
             AuditLog(
                 id=uuid.uuid4(),
@@ -779,9 +1064,35 @@ def seed_audit_logs(
                 action="vehicle.created",
                 entity_type="vehicle",
                 entity_id=vehicle.id,
+                meta={"source": "seed_script"},
+            )
+        )
+
+    for tier in tiers:
+        session.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                actor_id=admin.id,
+                action="refund_policy_tier.created",
+                entity_type="refund_policy_tier",
+                entity_id=tier.id,
                 meta={
+                    "hours_before_pickup": tier.hours_before_pickup,
+                    "refund_percentage": str(tier.refund_percentage),
                     "source": "seed_script",
                 },
+            )
+        )
+
+    for booking in random.sample(bookings, k=min(5, len(bookings))):
+        session.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                actor_id=fleet_staff.id,
+                action="booking.status_updated",
+                entity_type="booking",
+                entity_id=booking.id,
+                meta={"status": booking.status.value, "source": "seed_script"},
             )
         )
 
@@ -809,10 +1120,13 @@ def main() -> None:
                 locations,
             )
 
+            print("Creating refund policy tiers...")
+            tiers = seed_refund_policy_tiers(session)
+
             print("Creating coupons...")
             coupons = seed_coupons(session)
 
-            print("Creating bookings, status history and payments...")
+            print("Creating bookings, status history, payments and webhook events...")
             bookings = seed_bookings(
                 session,
                 users,
@@ -846,7 +1160,6 @@ def main() -> None:
             print("Creating notifications...")
             seed_notifications(
                 session,
-                users,
                 bookings,
             )
 
@@ -855,14 +1168,20 @@ def main() -> None:
                 session,
                 users,
                 vehicles,
+                bookings,
+                tiers,
             )
 
     print()
     print("Database seed completed successfully.")
     print()
     print("Seed summary:")
-    print(f"  Users: {18}")
+    print(f"  Users: {sum(len(group) for group in users.values())}")
+    print(f"  Locations: {len(locations)}")
+    print(f"  Categories: {len(categories)}")
     print(f"  Vehicles: {len(vehicles)}")
+    print(f"  Refund Policy Tiers: {len(tiers)}")
+    print(f"  Coupons: {len(coupons)}")
     print(f"  Bookings: {len(bookings)}")
     print()
     print("Development password:")
