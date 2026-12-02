@@ -7,5 +7,4 @@ __pycache__/
 venv
 backup.sql
 celerybeat-schedule
-README.md
 docker-compose.yml
